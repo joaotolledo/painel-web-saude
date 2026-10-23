@@ -1,118 +1,281 @@
-import { useState, useEffect } from 'react';
-import ReactQuill from 'react-quill-new';
-import 'react-quill-new/dist/quill.snow.css';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from './supabaseClient';
+import Preloader from './components/Preloader';
+import Sidebar from './components/Sidebar';
+import Topbar from './components/Topbar';
+import DashboardView from './components/DashboardView';
+import ArticlesView from './components/ArticlesView';
+import Toast from './components/Toast';
+import DeleteModal from './components/DeleteModal';
+import './App.css';
 
 function App() {
+  // Preloader state
+  const [showPreloader, setShowPreloader] = useState(true);
+
+  // View state: 'dashboard' | 'articles'
+  const [activeView, setActiveView] = useState('dashboard');
+
+  // Supabase Data states
+  const [artigos, setArtigos] = useState([]);
+  const [userCount, setUserCount] = useState(null);
+  const [supabaseConnected, setSupabaseConnected] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  // Form states (100% mantidos da lógica original)
   const [titulo, setTitulo] = useState('');
   const [resumo, setResumo] = useState('');
   const [categoria, setCategoria] = useState('');
   const [conteudo, setConteudo] = useState('');
-  const [mensagem, setMensagem] = useState('');
-  
-  // 1. Novas ferramentas para a lista e para edição
-  const [artigos, setArtigos] = useState([]);
   const [editandoId, setEditandoId] = useState(null);
 
-  // 2. Carrega os artigos assim que você abre o site
+  // Toast feedback state
+  const [toast, setToast] = useState({ message: '', type: 'success' });
+
+  // Delete Modal state
+  const [articleToDelete, setArticleToDelete] = useState(null);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+
+  // Carrega os artigos e contagem de usuárias na inicialização
   useEffect(() => {
-    carregarArtigos();
+    carregarDados();
   }, []);
 
-  const carregarArtigos = async () => {
-    const { data, error } = await supabase.from('artigos').select('*').order('id', { ascending: false });
-    if (!error) setArtigos(data);
+  const carregarDados = async () => {
+    setIsRefreshing(true);
+    await Promise.all([carregarArtigos(), carregarUsuarios()]);
+    setIsRefreshing(false);
   };
 
+  const carregarArtigos = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('artigos')
+        .select('*')
+        .order('id', { ascending: false });
+
+      if (error) {
+        console.error('Erro ao carregar artigos:', error);
+        setSupabaseConnected(false);
+      } else {
+        setArtigos(data || []);
+        setSupabaseConnected(true);
+      }
+    } catch (err) {
+      console.error('Erro inesperado no Supabase:', err);
+      setSupabaseConnected(false);
+    }
+  };
+
+  const carregarUsuarios = async () => {
+    try {
+      const { count, error } = await supabase
+        .from('usuarios')
+        .select('*', { count: 'exact', head: true });
+
+      if (!error && count !== null) {
+        setUserCount(count);
+      } else {
+        // Fallback gracioso caso tabela não possua registros ou permissões
+        setUserCount(0);
+      }
+    } catch {
+      setUserCount(0);
+    }
+  };
+
+  // 100% da lógica original de inserção e atualização
   const salvarArtigo = async (e) => {
     e.preventDefault();
-    setMensagem('Salvando...');
+    setIsSaving(true);
 
-    if (editandoId) {
-      // MODO EDIÇÃO: Atualiza o artigo existente
-      const { error } = await supabase
-        .from('artigos')
-        .update({ titulo, resumo, categoria, conteudo })
-        .eq('id', editandoId);
-        
-      if (error) setMensagem(`Erro: ${error.message}`);
-      else {
-        setMensagem('Artigo atualizado com sucesso!');
-        setEditandoId(null); // Sai do modo de edição
+    try {
+      if (editandoId) {
+        // MODO EDIÇÃO: Atualiza o artigo existente
+        const { error } = await supabase
+          .from('artigos')
+          .update({ titulo, resumo, categoria, conteudo })
+          .eq('id', editandoId);
+
+        if (error) {
+          setToast({ message: `Erro ao atualizar: ${error.message}`, type: 'error' });
+        } else {
+          setToast({ message: 'Artigo atualizado com sucesso!', type: 'success' });
+          setEditandoId(null);
+          limparFormulario();
+          await carregarArtigos();
+        }
+      } else {
+        // MODO CRIAÇÃO: Salva um novo artigo
+        const { error } = await supabase
+          .from('artigos')
+          .insert([{ titulo, resumo, categoria, conteudo }]);
+
+        if (error) {
+          setToast({ message: `Erro ao salvar: ${error.message}`, type: 'error' });
+        } else {
+          setToast({ message: 'Artigo salvo e publicado com sucesso!', type: 'success' });
+          limparFormulario();
+          await carregarArtigos();
+        }
       }
-    } else {
-      // MODO CRIAÇÃO: Salva um novo
+    } catch (err) {
+      setToast({ message: `Erro inesperado: ${err.message}`, type: 'error' });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const limparFormulario = () => {
+    setTitulo('');
+    setResumo('');
+    setCategoria('');
+    setConteudo('');
+  };
+
+  const cancelarEdicao = () => {
+    setEditandoId(null);
+    limparFormulario();
+    setToast({ message: 'Modo de edição cancelado.', type: 'info' });
+  };
+
+  // Função do botão Editar
+  const editarArtigo = (artigo) => {
+    setTitulo(artigo.titulo || '');
+    setResumo(artigo.resumo || '');
+    setCategoria(artigo.categoria || '');
+    setConteudo(artigo.conteudo || '');
+    setEditandoId(artigo.id);
+    setActiveView('articles');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Abertura do modal de exclusão
+  const abrirConfirmacaoExclusao = (artigo) => {
+    setArticleToDelete(artigo);
+    setIsDeleteModalOpen(true);
+  };
+
+  const fecharModalExclusao = () => {
+    setIsDeleteModalOpen(false);
+    setArticleToDelete(null);
+  };
+
+  // Função do botão Excluir (apaga do banco Supabase)
+  const confirmarExclusao = async () => {
+    if (!articleToDelete) return;
+
+    setIsDeleting(true);
+    try {
       const { error } = await supabase
         .from('artigos')
-        .insert([{ titulo, resumo, categoria, conteudo }]);
-        
-      if (error) setMensagem(`Erro: ${error.message}`);
-      else setMensagem('Artigo salvo com sucesso!');
-    }
+        .delete()
+        .eq('id', articleToDelete.id);
 
-    // Limpa os campos e recarrega a vitrine
-    setTitulo(''); setResumo(''); setCategoria(''); setConteudo('');
-    carregarArtigos();
+      if (error) {
+        setToast({ message: `Erro ao excluir: ${error.message}`, type: 'error' });
+      } else {
+        setToast({ message: 'Artigo excluído com sucesso!', type: 'success' });
+        if (editandoId === articleToDelete.id) {
+          cancelarEdicao();
+        }
+        await carregarArtigos();
+      }
+    } catch (err) {
+      setToast({ message: `Erro ao excluir: ${err.message}`, type: 'error' });
+    } finally {
+      setIsDeleting(false);
+      fecharModalExclusao();
+    }
   };
 
-  // 3. Função do botão Editar (puxa os dados de volta pro formulário)
-  const editarArtigo = (artigo) => {
-    setTitulo(artigo.titulo);
-    setResumo(artigo.resumo);
-    setCategoria(artigo.categoria);
-    setConteudo(artigo.conteudo);
-    setEditandoId(artigo.id);
-    window.scrollTo(0, 0); // Joga a tela pro topo automaticamente
-  };
-
-  // 4. Função do botão Excluir (apaga do banco)
-  const excluirArtigo = async (id) => {
-    if(window.confirm('Tem certeza que deseja excluir este artigo?')) {
-      await supabase.from('artigos').delete().eq('id', id);
-      carregarArtigos(); // Recarrega a vitrine sem o artigo apagado
+  const iniciarNovoArtigo = () => {
+    if (editandoId) {
+      setEditandoId(null);
+      limparFormulario();
     }
+    setActiveView('articles');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   return (
-    <div style={{ maxWidth: '800px', margin: '40px auto', padding: '20px', fontFamily: 'sans-serif' }}>
-      <h2>Gestão de Artigos - Minha Saúde Feminina</h2>
-      
-      {mensagem && <p style={{ color: 'green', fontWeight: 'bold' }}>{mensagem}</p>}
+    <div className="admin-layout-container">
+      {/* 1. Preloader GSAP */}
+      {showPreloader && (
+        <Preloader onComplete={() => setShowPreloader(false)} />
+      )}
 
-      <form onSubmit={salvarArtigo} style={{ display: 'flex', flexDirection: 'column', gap: '15px', marginBottom: '50px' }}>
-        <input type="text" placeholder="Título do Artigo" value={titulo} onChange={(e) => setTitulo(e.target.value)} required style={{ padding: '10px', fontSize: '16px' }} />
-        <input type="text" placeholder="Resumo (ex: Descubra como funciona o ciclo menstrual)" value={resumo} onChange={(e) => setResumo(e.target.value)} required style={{ padding: '10px', fontSize: '16px' }} />
-        <input type="text" placeholder="Categoria (ex: Saúde, Bem-estar)" value={categoria} onChange={(e) => setCategoria(e.target.value)} required style={{ padding: '10px', fontSize: '16px' }} />
+      {/* 2. Barra Lateral Fixa (Sidebar) */}
+      <Sidebar
+        activeView={activeView}
+        setActiveView={setActiveView}
+        onNewArticle={iniciarNovoArtigo}
+        onReplayPreloader={() => setShowPreloader(true)}
+        articleCount={artigos.length}
+        supabaseConnected={supabaseConnected}
+      />
 
-        <div style={{ backgroundColor: '#fff' }}>
-          <ReactQuill theme="snow" value={conteudo} onChange={setConteudo} style={{ height: '250px', marginBottom: '40px' }} />
-        </div>
+      {/* 3. Área Principal */}
+      <div className="admin-main-wrapper">
+        {/* Cabeçalho Superior */}
+        <Topbar
+          activeView={activeView}
+          onNewArticle={iniciarNovoArtigo}
+          onRefresh={carregarDados}
+          isRefreshing={isRefreshing}
+          supabaseConnected={supabaseConnected}
+        />
 
-        {/* O botão muda de cor e de texto se você estiver editando */}
-        <button type="submit" style={{ padding: '15px', backgroundColor: editandoId ? '#8A72C1' : '#B55A7D', color: '#fff', fontSize: '16px', border: 'none', borderRadius: '5px', cursor: 'pointer' }}>
-          {editandoId ? 'Atualizar Artigo' : 'Publicar Artigo'}
-        </button>
-      </form>
-
-      {/* BLOCO NOVO: A VITRINE DE ARTIGOS */}
-      <h3>Artigos Publicados</h3>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-        {artigos.map((artigo) => (
-          <div key={artigo.id} style={{ border: '1px solid #ddd', padding: '15px', borderRadius: '8px', backgroundColor: '#fdfdfd' }}>
-            <h4 style={{ margin: '0 0 8px 0', color: '#B55A7D' }}>{artigo.titulo}</h4>
-            <p style={{ margin: '0 0 15px 0', fontSize: '14px', color: '#666' }}>{artigo.resumo} - <strong>({artigo.categoria})</strong></p>
-            <div style={{ display: 'flex', gap: '10px' }}>
-              <button onClick={() => editarArtigo(artigo)} style={{ padding: '8px 15px', backgroundColor: '#8A72C1', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
-                Editar
-              </button>
-              <button onClick={() => excluirArtigo(artigo.id)} style={{ padding: '8px 15px', backgroundColor: '#e74c3c', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
-                Excluir
-              </button>
-            </div>
-          </div>
-        ))}
+        {/* Conteúdo Dinâmico com base na aba ativa */}
+        <main className="admin-content-area">
+          {activeView === 'dashboard' ? (
+            <DashboardView
+              artigos={artigos}
+              userCount={userCount}
+              onEditArticle={editarArtigo}
+              onDeleteArticle={abrirConfirmacaoExclusao}
+              onNavigateToArticles={() => setActiveView('articles')}
+              onNewArticle={iniciarNovoArtigo}
+            />
+          ) : (
+            <ArticlesView
+              artigos={artigos}
+              titulo={titulo}
+              setTitulo={setTitulo}
+              resumo={resumo}
+              setResumo={setResumo}
+              categoria={categoria}
+              setCategoria={setCategoria}
+              conteudo={conteudo}
+              setConteudo={setConteudo}
+              editandoId={editandoId}
+              onCancelarEdicao={cancelarEdicao}
+              onSalvarArtigo={salvarArtigo}
+              onEditarArtigo={editarArtigo}
+              onExcluirArtigo={abrirConfirmacaoExclusao}
+              isSaving={isSaving}
+            />
+          )}
+        </main>
       </div>
-      
+
+      {/* 4. Notificações Toast com GSAP */}
+      <Toast
+        message={toast.message}
+        type={toast.type}
+        onClose={() => setToast({ message: '', type: 'success' })}
+      />
+
+      {/* 5. Modal de Confirmação de Exclusão */}
+      <DeleteModal
+        isOpen={isDeleteModalOpen}
+        article={articleToDelete}
+        onConfirm={confirmarExclusao}
+        onCancel={fecharModalExclusao}
+        isDeleting={isDeleting}
+      />
     </div>
   );
 }
